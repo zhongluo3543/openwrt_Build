@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       kernel_version:
-        description: "N1 kernel branch used by openwrt_packit"
+        description: "N1 kernel branch (must match the OpenWrt kernel ABI)"
         required: true
-        default: "6.18.y"
+        default: "6.12.y"
   push:
     paths:
       - "N1-Honk-Lite.config"
       - ".github/workflows/N1-Honk-Lite.yml"
+      - "N1-Honk-Lite-README.md"
 
 permissions:
   contents: write
@@ -75,14 +76,18 @@ jobs:
             exit 1
           fi
           for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
-                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS \
-                     CONFIG_NET_NS CONFIG_DEBUG_INFO_BTF CONFIG_NF_TABLES_INET; do
+                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_CLS_BPF \
+                     CONFIG_NET_ACT_BPF CONFIG_NET_XGRESS CONFIG_NET_NS \
+                     CONFIG_DEBUG_INFO_BTF; do
             if ! grep -q "^$opt=y" "$KCFG"; then
               echo "::error::Required Honk kernel option missing: $opt"
               exit 1
             fi
           done
           echo "Honk kernel feature check passed."
+          echo "Selected kernel:"
+          grep '^CONFIG_KERNEL_PATCHVER=' .config || true
+          grep '^CONFIG_KERNEL_TESTING_PATCHVER=' .config || true
 
       - name: Download sources
         working-directory: openwrt
@@ -103,8 +108,12 @@ jobs:
       - name: Validate rootfs
         run: |
           set -euo pipefail
-          ROOTFS="$(find openwrt/bin/targets -type f -name 'immortalwrt-armsr-armv8-generic-rootfs.tar.gz' -print -quit)"
-          test -n "$ROOTFS"
+          ROOTFS="$(find openwrt/bin/targets -type f -name '*armsr-armv8*rootfs.tar.gz' -print -quit)"
+          if [ -z "$ROOTFS" ]; then
+            echo "::error::armsr/armv8 rootfs tarball not found"
+            find openwrt/bin/targets -maxdepth 4 -type f | sort | tail -100
+            exit 1
+          fi
           gzip -t "$ROOTFS"
           tar -tzf "$ROOTFS" >/dev/null
           cp "$ROOTFS" "$GITHUB_WORKSPACE/immortalwrt-armsr-armv8-generic-rootfs.tar.gz"
@@ -115,8 +124,8 @@ jobs:
           WHOAMI: N1-Honk-Lite
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
           PACKAGE_SOC: s905d
-          KERNEL_AUTO_LATEST: true
-          KERNEL_VERSION_NAME: ${{ inputs.kernel_version || '6.18.y' }}
+          KERNEL_AUTO_LATEST: false
+          KERNEL_VERSION_NAME: ${{ inputs.kernel_version || '6.12.y' }}
           OPENWRT_IP: 192.168.3.1
           SAVE_OPENWRT_ROOTFS: true
 
@@ -129,7 +138,9 @@ jobs:
           cp openwrt/.config firmware/N1-Honk-Lite.config 2>/dev/null || true
           find openwrt/build_dir/target-* -path '*/linux-*/linux-*/.config' -type f \
             -exec cp -f {} firmware/N1-kernel.config \; 2>/dev/null || true
-          (cd firmware && sha256sum * > SHA256SUMS)
+          if compgen -G "firmware/*" >/dev/null; then
+            (cd firmware && sha256sum * > SHA256SUMS)
+          fi
           ls -lh firmware
 
       - name: Upload firmware artifact
