@@ -46,7 +46,7 @@ jobs:
             python3-setuptools rsync swig unzip zlib1g-dev file wget \
             llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache \
             rename libelf-dev device-tree-compiler libgmp-dev libmpc-dev \
-            libfuse-dev
+            libfuse-dev pahole
           sudo apt-get clean
 
       - name: Clone upstream ImmortalWrt
