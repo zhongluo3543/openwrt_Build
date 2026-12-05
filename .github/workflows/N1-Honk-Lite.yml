@@ -2,11 +2,6 @@ name: N1-Honk-Lite
 
 on:
   workflow_dispatch:
-    inputs:
-      kernel_version:
-        description: "Exact N1 packit kernel release (must exist in breakingbadboy/OpenWrt kernel_stable)"
-        required: true
-        default: "6.12.65"
   push:
     paths:
       - "N1-Honk-Lite.config"
@@ -105,15 +100,17 @@ jobs:
           make download -j"$(nproc)"
           find dl -size -1024c -delete
 
-      - name: Build OpenWrt kernel packages and verify build-kernel config
+      - name: Build OpenWrt kernel packages and verify target-kernel config
         working-directory: openwrt
         run: |
           set -euo pipefail
           make -j"$(nproc)" target/linux/compile V=s
-          KCFG="$(find build_dir -type f -name .config -path '*linux-*' | head -n1)"
+          # Do not match build_dir/toolchain-*/linux-*; that is the host toolchain kernel.
+          # The actual OpenWrt target config lives under target-*/linux-armsr_armv8/.
+          KCFG="$(find build_dir/target-* -type f -name .config -path '*/linux-armsr_armv8/linux-*/.config' -print -quit)"
           if [ -z "$KCFG" ]; then
-            echo "::error::OpenWrt build kernel .config not found"
-            find build_dir -maxdepth 7 -type f -name .config -print
+            echo "::error::OpenWrt armsr target kernel .config not found"
+            find build_dir/target-* -type f -name .config -print
             exit 1
           fi
           echo "OpenWrt build kernel config: $KCFG"
@@ -164,8 +161,9 @@ jobs:
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
           PACKAGE_SOC: s905d
           KERNEL_REPO_URL: breakingbadboy/OpenWrt
-          KERNEL_AUTO_LATEST: false
-          KERNEL_VERSION_NAME: ${{ inputs.kernel_version || '6.12.65' }}
+          # Match the already-working master N1 workflow: latest stable 6.18.y.
+          KERNEL_AUTO_LATEST: true
+          KERNEL_VERSION_NAME: 6.18.y
           OPENWRT_IP: 192.168.3.1
           SAVE_OPENWRT_ROOTFS: true
 
@@ -181,7 +179,7 @@ jobs:
             echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
             echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
             echo "packit commit: ${PACKIT_COMMIT}"
-            echo "packit kernel release: ${{ inputs.kernel_version || '6.12.65' }}"
+            echo "packit kernel channel: stable 6.18.y (auto-latest, same policy as master N1)"
             echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
             echo "The runtime kernel's BPF/TCX/BTF and RTL8811CU module availability still require final-image/runtime verification."
           } > firmware/BUILD-METADATA.txt
