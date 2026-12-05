@@ -67,6 +67,7 @@ jobs:
           echo "daeuniverse: $(git -C feeds/daeuniverse rev-parse HEAD)"
           # Install only the packages used by this image. Avoid unrelated feed packages.
           ./scripts/feeds install -p luci luci luci-ssl luci-app-firewall luci-proto-ipv6 luci-theme-bootstrap
+          ./scripts/feeds install -p packages v2ray-geoip v2ray-geosite
           ./scripts/feeds install -p daeuniverse honk luci-app-honk vmlinux-btf-builtin
 
       - name: Configure N1
