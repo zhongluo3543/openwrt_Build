@@ -114,20 +114,23 @@ jobs:
             exit 1
           fi
           echo "OpenWrt build kernel config: $KCFG"
-          # Core features must be built in; cls_bpf/act_bpf may be modules.
-          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
-                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS \
-                     CONFIG_DEBUG_INFO_BTF; do
+          # Honk's TCX datapath uses NET_XGRESS selected by NET_CLS_ACT.
+          # Legacy cls_bpf/act_bpf classifiers are NOT Honk requirements.
+          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUPS \
+                     CONFIG_CGROUP_BPF CONFIG_NET_SCHED CONFIG_NET_CLS_ACT \
+                     CONFIG_NET_XGRESS CONFIG_NET_NS CONFIG_DEBUG_INFO_BTF; do
             grep -q "^$opt=y" "$KCFG" || {
               echo "::error::OpenWrt target kernel built-in option missing: $opt"
-              grep -E 'CONFIG_(BPF|CGROUP_BPF|NET_SCHED|NET_CLS|NET_ACT|NET_XGRESS|NET_NS|DEBUG_INFO_BTF)' "$KCFG" || true
+              grep -E 'CONFIG_(BPF|CGROUPS|NET_SCHED|NET_CLS_ACT|NET_XGRESS|NET_NS|DEBUG_INFO_BTF)' "$KCFG" || true
               exit 1
             }
           done
-          for opt in CONFIG_NET_CLS_BPF CONFIG_NET_ACT_BPF; do
+          # Honk's default held-first-packet UDP path uses nftables queue support.
+          for opt in CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT \
+                     CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
             grep -Eq "^$opt=(y|m)$" "$KCFG" || {
               echo "::error::OpenWrt target kernel option missing: $opt (built-in or module required)"
-              grep -E 'CONFIG_(NET_CLS_BPF|NET_ACT_BPF)' "$KCFG" || true
+              grep -E 'CONFIG_(NF_TABLES|NFT_CT|NFT_QUEUE|NETFILTER_NETLINK_QUEUE)' "$KCFG" || true
               exit 1
             }
           done
