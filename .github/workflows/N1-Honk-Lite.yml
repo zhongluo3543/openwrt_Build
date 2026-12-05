@@ -19,7 +19,7 @@ env:
   TZ: Asia/Shanghai
   OPENWRT_COMMIT: 7e9c221aed5a738a24d2665dc80184a84c9ec595
   DAEUNIVERSE_COMMIT: 2feceaca37f9f54754a95a574a86220f508854ac
-  PACKIT_COMMIT: 8884af9fb82e4848599d73ec7ee934a10c0853a0
+  PACKIT_REF: master
 
 jobs:
   build:
@@ -118,33 +118,32 @@ jobs:
           make -j"$(nproc)" target/linux/compile V=s
           # Do not match build_dir/toolchain-*/linux-*; that is the host toolchain kernel.
           # The actual OpenWrt target config lives under target-*/linux-armsr_armv8/.
-          KCFG="$(find build_dir/target-* -type f -name .config -path '*/linux-armsr_armv8/linux-*/.config' -print -quit)"
+          KCFG="$(find build_dir/target-* -type f -path '*/linux-*/.config' | head -n1)"
           if [ -z "$KCFG" ]; then
-            echo "::error::OpenWrt armsr target kernel .config not found"
-            find build_dir/target-* -type f -name .config -print
+            echo "::error::Target OpenWrt kernel .config not found"
+            find build_dir/target-* -maxdepth 8 -type f -name .config -print 2>/dev/null || true
             exit 1
           fi
-          echo "OpenWrt build kernel config: $KCFG"
-          # Honk's TCX datapath uses NET_XGRESS selected by NET_CLS_ACT.
-          # Legacy cls_bpf/act_bpf classifiers are NOT Honk requirements.
-          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUPS \
-                     CONFIG_CGROUP_BPF CONFIG_NET_SCHED CONFIG_NET_CLS_ACT \
-                     CONFIG_NET_XGRESS CONFIG_NET_NS CONFIG_DEBUG_INFO_BTF; do
+          echo "OpenWrt target build kernel config: $KCFG"
+          # Honk documented mandatory TCX/eBPF options.
+          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
+                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS; do
             grep -q "^$opt=y" "$KCFG" || {
-              echo "::error::OpenWrt target kernel built-in option missing: $opt"
-              grep -E 'CONFIG_(BPF|CGROUPS|NET_SCHED|NET_CLS_ACT|NET_XGRESS|NET_NS|DEBUG_INFO_BTF)' "$KCFG" || true
+              echo "::error::Honk mandatory kernel option missing: $opt"
+              grep -E 'CONFIG_(BPF|CGROUP_BPF|NET_SCHED|NET_CLS_ACT|NET_XGRESS|NET_NS)' "$KCFG" || true
               exit 1
             }
           done
-          # Honk's default held-first-packet UDP path uses nftables queue support.
-          for opt in CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT \
-                     CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
+          # NFQUEUE is Honk default held-first-packet UDP path.
+          for opt in CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
             grep -Eq "^$opt=(y|m)$" "$KCFG" || {
-              echo "::error::OpenWrt target kernel option missing: $opt (built-in or module required)"
+              echo "::error::Honk NFQUEUE kernel option missing: $opt"
               grep -E 'CONFIG_(NF_TABLES|NFT_CT|NFT_QUEUE|NETFILTER_NETLINK_QUEUE)' "$KCFG" || true
               exit 1
             }
           done
+          echo "Optional in-kernel BTF/ftrace flags:"
+          grep -E '^(CONFIG_DEBUG_INFO_BTF|CONFIG_FUNCTION_TRACER|CONFIG_DYNAMIC_FTRACE)=' "$KCFG" || true
           cp "$KCFG" "$GITHUB_WORKSPACE/N1-openwrt-build-kernel.config"
 
       - name: Compile firmware rootfs
@@ -176,7 +175,7 @@ jobs:
           test "$(stat -c %s immortalwrt-armsr-armv8-generic-rootfs.tar.gz)" -gt 10485760
 
       - name: Package for Phicomm N1
-        uses: unifreq/openwrt_packit@8884af9fb82e4848599d73ec7ee934a10c0853a0
+        uses: unifreq/openwrt_packit@master
         env:
           WHOAMI: N1-Honk-Lite
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
@@ -187,6 +186,62 @@ jobs:
           KERNEL_VERSION_NAME: 6.18.y
           OPENWRT_IP: 192.168.3.1
           SAVE_OPENWRT_ROOTFS: true
+
+      - name: Inspect packit kernel bundle
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Packit kernel cache candidates:"
+          find /opt/kernel -maxdepth 1 -type f -printf '%f %s bytes\n' 2>/dev/null | sort || true
+          MODULES="$(find /opt/kernel -maxdepth 1 -type f -name 'modules-*.tar.gz' -print -quit 2>/dev/null || true)"
+          if [ -z "$MODULES" ]; then
+            echo "::warning::packit modules archive is not exposed under /opt/kernel; runtime module audit deferred"
+            exit 0
+          fi
+          echo "Inspecting $MODULES"
+          LIST="$(mktemp)"
+          tar -tzf "$MODULES" > "$LIST"
+          for pattern in rtw88_8821cu.ko brcmfmac.ko brcmutil.ko nft_queue.ko nfnetlink_queue.ko nft_tproxy.ko nft_socket.ko tun.ko; do
+            if grep -Eq "(^|/)${pattern}(\.gz|\.xz|\.zst)?$" "$LIST"; then
+              echo "FOUND module: $pattern"
+            else
+              echo "::warning::packit kernel bundle missing module: $pattern"
+            fi
+          done
+          BOOT="$(find /opt/kernel -maxdepth 1 -type f -name 'boot-*.tar.gz' -print -quit 2>/dev/null || true)"
+          if [ -n "$BOOT" ]; then
+            echo "Boot archive entries potentially containing kernel config:"
+            tar -tzf "$BOOT" | grep -Ei '(^|/)(config[^/]*|vmlinuz[^/]*|Image[^/]*)        if: always()
+        run: |
+          mkdir -p firmware
+          OUT="${PACKAGED_OUTPUTPATH:-/opt/openwrt_packit/output}"
+          if [ -d "$OUT" ]; then cp -av "$OUT"/. firmware/; fi
+          cp openwrt/.config firmware/N1-Honk-Lite.config 2>/dev/null || true
+          cp N1-openwrt-build-kernel.config firmware/ 2>/dev/null || true
+          {
+            echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
+            echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
+            echo "packit ref: ${PACKIT_REF}"
+            echo "packit kernel channel: stable 6.18.y (auto-latest, same policy as master N1)"
+            echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
+            echo "Build-kernel checks follow Honk documented mandatory options; packit runtime kernel/module audit is separate and still requires final-image/device verification."
+          } > firmware/BUILD-METADATA.txt
+          if compgen -G "firmware/*" >/dev/null; then
+            (cd firmware && sha256sum * > SHA256SUMS)
+          fi
+          ls -lh firmware
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: N1-Honk-Lite-${{ github.run_number }}
+          path: firmware/
+          if-no-files-found: warn
+ | head -50 || true
+          fi
+          rm -f "$LIST"
 
       - name: Collect firmware and build metadata
         if: always()
