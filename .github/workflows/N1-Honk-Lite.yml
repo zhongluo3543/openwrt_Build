@@ -68,6 +68,7 @@ jobs:
           cp N1-Honk-Lite.config openwrt/.config
           cd openwrt
           make defconfig
+          make target/linux/prepare
           KCFG="$(find build_dir/target-* -path '*/linux-*/linux-*/.config' -type f | head -n1)"
           if [ -z "$KCFG" ]; then
             echo "::error::Kernel .config was not generated"
