@@ -23,14 +23,14 @@
 
 这里有两套不同用途的内核：
 
-1. ImmortalWrt armsr/armv8 构建内核：用于构建用户空间包及其构建期依赖。工作流会检查其 BPF/TCX/BTF 配置；检查路径明确限定在 `target-*/linux-armsr_armv8/`，避免误读 `toolchain-*` 下的宿主工具链内核配置。
+1. ImmortalWrt armsr/armv8 构建内核：用于构建用户空间包及其构建期依赖。工作流会检查其 BPF、cgroup BPF、TCX、BTF 和 Honk 默认 UDP NFQUEUE 所需的 nftables 配置；检查路径明确限定在 `target-*/linux-armsr_armv8/`，避免误读 `toolchain-*` 下的宿主工具链内核配置。
 2. 最终 N1 运行内核：由 packit 从 `breakingbadboy/OpenWrt` 下载，沿用主线 `6.18.y` stable 自动更新策略。packit 的 N1 脚本会从该内核发布包中提取 boot、modules 和 DTB，并且会替换 rootfs 原有的 `/lib/modules`、`/lib/firmware`。
 
 因此，**ImmortalWrt 内核配置检查通过，不等于最终 N1 运行内核的 BPF/TCX/BTF 已经通过检查**；同样，ImmortalWrt 编译出来的 kmod 也不会原样保留在最终镜像中。必须对 packit 的实际内核配置、模块归档和最终镜像另做验收。不要把“Actions 构建成功”当成 Honk 和两张无线网卡已经可用。
 
 ## 构建流程修正
 
-工作流先构建 OpenWrt host tools 和 cross toolchain，再编译内核目标，避免此前因交叉编译器和 host 工具未生成而失败。N1 packit 内核选择与 master 保持一致，采用 stable `6.18.y` 自动追踪。构建输入固定到提交 SHA，rootfs tar 会先校验并统一成 packit 要求的 gzip 格式。
+工作流先构建 OpenWrt host tools 和 cross toolchain，再编译内核目标，避免此前因交叉编译器和 host 工具未生成而失败。N1 packit 内核选择与 master 保持一致，采用 stable `6.18.y` 自动追踪。内核验收按 Honk 官方要求检查 `CONFIG_NET_CLS_ACT` / `CONFIG_NET_XGRESS`；旧式 `CONFIG_NET_CLS_BPF` 和 `CONFIG_NET_ACT_BPF` 并非 Honk TCX 数据路径的必需条件，不再错误地将其作为构建失败条件。构建输入固定到提交 SHA，rootfs tar 会先校验并统一成 packit 要求的 gzip 格式。
 
 ## 软件源
 
@@ -42,7 +42,7 @@
 ## 验收要求
 
 1. 构建验收：工具链、rootfs、N1 镜像和 SHA256 全部生成。
-2. 内核验收：最终运行内核实际具备 Honk 所需 BPF、TCX、BTF、nftables/TProxy 等能力。
+2. 内核验收：最终运行内核实际具备 Honk 所需 BPF、cgroup BPF、TCX、BTF、nftables/NFQUEUE 等能力；OpenWrt 构建内核检查不能替代运行内核检查。
 3. 无线验收：AP6255 和 RTL8811CU 的驱动、固件及 USB ID 匹配正常。
 4. Honk 验收：IPv4/IPv6 流量处理正常，重启后配置仍然有效。
 
