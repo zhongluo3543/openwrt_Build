@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       kernel_version:
-        description: "N1 packit kernel branch; keep aligned with OpenWrt kernel ABI"
+        description: "Exact N1 packit kernel release (must exist in breakingbadboy/OpenWrt kernel_stable)"
         required: true
-        default: "6.12.y"
+        default: "6.12.65"
   push:
     paths:
       - "N1-Honk-Lite.config"
@@ -22,7 +22,9 @@ concurrency:
 
 env:
   TZ: Asia/Shanghai
-  OPENWRT_BRANCH: openwrt-25.12
+  OPENWRT_COMMIT: 7e9c221aed5a738a24d2665dc80184a84c9ec595
+  DAEUNIVERSE_COMMIT: 2feceaca37f9f54754a95a574a86220f508854ac
+  PACKIT_COMMIT: 8884af9fb82e4848599d73ec7ee934a10c0853a0
 
 jobs:
   build:
@@ -51,75 +53,37 @@ jobs:
             python3-setuptools rsync swig unzip zlib1g-dev file wget \
             llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils ccache \
             rename libelf-dev device-tree-compiler libgmp-dev libmpc-dev \
-            libfuse-dev pahole
+            libfuse-dev pahole bc
           sudo apt-get clean
 
-      - name: Clone upstream ImmortalWrt
+      - name: Clone and pin ImmortalWrt
         run: |
-          git clone --depth 1 --branch "${OPENWRT_BRANCH}" \
-            https://github.com/immortalwrt/immortalwrt.git openwrt
-          cd openwrt
-          echo "src-git daeuniverse https://github.com/daeuniverse/openwrt-packages" >> feeds.conf.default
+          git clone https://github.com/immortalwrt/immortalwrt.git openwrt
+          git -C openwrt checkout --detach "${OPENWRT_COMMIT}"
+          echo "ImmortalWrt: $(git -C openwrt rev-parse HEAD)"
+          echo "src-git daeuniverse https://github.com/daeuniverse/openwrt-packages" >> openwrt/feeds.conf.default
 
-      - name: Update and install only required feeds
+      - name: Update and pin required feeds
         working-directory: openwrt
         run: |
+          set -euo pipefail
           ./scripts/feeds update -a
-          # Do NOT install every package from every feed: this pulls unrelated
-          # packages with Kconfig self-dependency defects and breaks defconfig.
+          git -C feeds/daeuniverse checkout --detach "${DAEUNIVERSE_COMMIT}"
+          echo "daeuniverse: $(git -C feeds/daeuniverse rev-parse HEAD)"
+          # Install only the packages used by this image. Avoid unrelated feed packages.
           ./scripts/feeds install -p luci luci luci-ssl luci-app-firewall luci-proto-ipv6 luci-theme-bootstrap
           ./scripts/feeds install -p daeuniverse honk luci-app-honk vmlinux-btf-builtin
 
       - name: Configure N1
         run: |
+          set -euo pipefail
           cp N1-Honk-Lite.config openwrt/.config
           cd openwrt
           make defconfig
-          echo "Resolved target:"
-          grep -E '^(CONFIG_TARGET_armsr|CONFIG_TARGET_ROOTFS|CONFIG_KERNEL_PATCHVER|CONFIG_PACKAGE_(honk|luci-app-honk|kmod-rtw88))' .config || true
-          if ! grep -q '^CONFIG_TARGET_armsr_armv8=y' .config; then
-            echo "::error::Wrong target selected; expected armsr/armv8"
-            exit 1
-          fi
-          if ! grep -q '^CONFIG_PACKAGE_honk=y' .config; then
-            echo "::error::Honk package did not resolve in defconfig"
-            exit 1
-          fi
-          if ! grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y' .config; then
-            echo "::error::RTL8811CU rtw88 driver package did not resolve"
-            exit 1
-          fi
-
-      - name: Download sources
-        working-directory: openwrt
-        run: |
-          make download -j"$(nproc)"
-          find dl -size -1024c -delete
-
-      - name: Build kernel first and verify Honk capabilities
-        working-directory: openwrt
-        run: |
-          set -euo pipefail
-          make target/linux/compile -j"$(nproc)" V=s
-          KCFG="$(find build_dir -type f -name .config -path '*linux-*' | head -n1)"
-          if [ -z "$KCFG" ]; then
-            echo "::error::Kernel .config not found after target/linux/compile"
-            find build_dir -maxdepth 6 -type f -name .config -print
-            exit 1
-          fi
-          echo "Kernel config: $KCFG"
-          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
-                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_CLS_BPF \
-                     CONFIG_NET_ACT_BPF CONFIG_NET_XGRESS CONFIG_NET_NS \
-                     CONFIG_DEBUG_INFO_BTF; do
-            if ! grep -q "^$opt=y" "$KCFG"; then
-              echo "::error::Required Honk kernel option missing: $opt"
-              grep -E 'CONFIG_(BPF|CGROUP_BPF|NET_SCHED|NET_CLS|NET_ACT|NET_XGRESS|NET_NS|DEBUG_INFO_BTF)' "$KCFG" || true
-              exit 1
-            fi
-          done
-          cp "$KCFG" "$GITHUB_WORKSPACE/N1-kernel.config"
-          echo "Honk kernel capability check passed."
+          grep -E '^(CONFIG_TARGET_armsr|CONFIG_TARGET_ROOTFS|CONFIG_PACKAGE_(honk|luci-app-honk|kmod-rtw88))' .config || true
+          grep -q '^CONFIG_TARGET_armsr_armv8=y' .config || { echo "::error::Expected armsr/armv8 target"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_honk=y' .config || { echo "::error::Honk package did not resolve"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y' .config || { echo "::error::RTL8811CU rtw88 package did not resolve"; exit 1; }
 
       - name: Cache build
         uses: klever1988/cachewrtbuild@main
@@ -127,11 +91,51 @@ jobs:
           ccache: "true"
           prefix: ${{ github.workspace }}/openwrt
 
+      - name: Build host tools and cross toolchain
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" tools/install V=s
+          make -j"$(nproc)" toolchain/install V=s
+
+      - name: Download sources
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          make download -j"$(nproc)"
+          find dl -size -1024c -delete
+
+      - name: Build OpenWrt kernel packages and verify build-kernel config
+        working-directory: openwrt
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" target/linux/compile V=s
+          KCFG="$(find build_dir -type f -name .config -path '*linux-*' | head -n1)"
+          if [ -z "$KCFG" ]; then
+            echo "::error::OpenWrt build kernel .config not found"
+            find build_dir -maxdepth 7 -type f -name .config -print
+            exit 1
+          fi
+          echo "OpenWrt build kernel config: $KCFG"
+          for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
+                     CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_CLS_BPF \
+                     CONFIG_NET_ACT_BPF CONFIG_NET_XGRESS CONFIG_NET_NS \
+                     CONFIG_DEBUG_INFO_BTF; do
+            grep -q "^$opt=y" "$KCFG" || {
+              echo "::error::OpenWrt build kernel option missing: $opt"
+              grep -E 'CONFIG_(BPF|CGROUP_BPF|NET_SCHED|NET_CLS|NET_ACT|NET_XGRESS|NET_NS|DEBUG_INFO_BTF)' "$KCFG" || true
+              exit 1
+            }
+          done
+          cp "$KCFG" "$GITHUB_WORKSPACE/N1-openwrt-build-kernel.config"
+
       - name: Compile firmware rootfs
         working-directory: openwrt
-        run: make -j"$(nproc)" || make -j1 V=s
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" V=s
 
-      - name: Validate rootfs
+      - name: Validate and normalize rootfs archive
         run: |
           set -euo pipefail
           ROOTFS="$(find openwrt/bin/targets -type f \( -name '*rootfs.tar.gz' -o -name '*rootfs.tar' \) -print -quit)"
@@ -141,30 +145,46 @@ jobs:
             exit 1
           fi
           case "$ROOTFS" in
-            *.gz) gzip -t "$ROOTFS"; tar -tzf "$ROOTFS" >/dev/null ;;
-            *.tar) tar -tf "$ROOTFS" >/dev/null ;;
+            *.gz)
+              gzip -t "$ROOTFS"
+              tar -tzf "$ROOTFS" >/dev/null
+              cp "$ROOTFS" immortalwrt-armsr-armv8-generic-rootfs.tar.gz
+              ;;
+            *.tar)
+              tar -tf "$ROOTFS" >/dev/null
+              gzip -n -c "$ROOTFS" > immortalwrt-armsr-armv8-generic-rootfs.tar.gz
+              ;;
           esac
-          cp "$ROOTFS" "$GITHUB_WORKSPACE/immortalwrt-armsr-armv8-generic-rootfs.tar.gz"
+          test "$(stat -c %s immortalwrt-armsr-armv8-generic-rootfs.tar.gz)" -gt 10485760
 
       - name: Package for Phicomm N1
-        uses: unifreq/openwrt_packit@master
+        uses: unifreq/openwrt_packit@8884af9fb82e4848599d73ec7ee934a10c0853a0
         env:
           WHOAMI: N1-Honk-Lite
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
           PACKAGE_SOC: s905d
+          KERNEL_REPO_URL: breakingbadboy/OpenWrt
           KERNEL_AUTO_LATEST: false
-          KERNEL_VERSION_NAME: ${{ inputs.kernel_version || '6.12.y' }}
+          KERNEL_VERSION_NAME: ${{ inputs.kernel_version || '6.12.65' }}
           OPENWRT_IP: 192.168.3.1
           SAVE_OPENWRT_ROOTFS: true
 
-      - name: Collect firmware
+      - name: Collect firmware and build metadata
         if: always()
         run: |
           mkdir -p firmware
           OUT="${PACKAGED_OUTPUTPATH:-/opt/openwrt_packit/output}"
           if [ -d "$OUT" ]; then cp -av "$OUT"/. firmware/; fi
           cp openwrt/.config firmware/N1-Honk-Lite.config 2>/dev/null || true
-          cp N1-kernel.config firmware/N1-kernel.config 2>/dev/null || true
+          cp N1-openwrt-build-kernel.config firmware/ 2>/dev/null || true
+          {
+            echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
+            echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
+            echo "packit commit: ${PACKIT_COMMIT}"
+            echo "packit kernel release: ${{ inputs.kernel_version || '6.12.65' }}"
+            echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
+            echo "The runtime kernel's BPF/TCX/BTF and RTL8811CU module availability still require final-image/runtime verification."
+          } > firmware/BUILD-METADATA.txt
           if compgen -G "firmware/*" >/dev/null; then
             (cd firmware && sha256sum * > SHA256SUMS)
           fi
