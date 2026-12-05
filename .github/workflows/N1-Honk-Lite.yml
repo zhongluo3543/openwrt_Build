@@ -180,8 +180,17 @@ jobs:
           set -euo pipefail
           REPO="breakingbadboy/OpenWrt"
           RELEASE_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/tags/kernel_stable")"
-          VERSION="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[].name' \
-            | grep -E '^6\\.18\\.[0-9]+\\.tar\\.gz
+          VERSION="$(printf '%s' "$RELEASE_JSON" | jq -r '.assets[].name' | grep -E '^6[.]18[.][0-9]+[.]tar[.]gz        uses: unifreq/openwrt_packit@8884af9fb82e4848599d73ec7ee934a10c0853a0
+        env:
+          WHOAMI: N1-Honk-Lite
+          OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
+          PACKAGE_SOC: s905d
+          KERNEL_REPO_URL: breakingbadboy/OpenWrt
+          # Latest stable 6.18.y is resolved and inspected in the preceding step.
+          KERNEL_AUTO_LATEST: false
+          KERNEL_VERSION_NAME: ${{ env.N1_KERNEL_VERSION }}
+          OPENWRT_IP: 192.168.3.1
+          SAVE_OPENWRT_ROOTFS: true
 
       - name: Collect firmware and build metadata
         if: always()
@@ -196,7 +205,7 @@ jobs:
             echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
             echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
             echo "packit commit: ${PACKIT_COMMIT}"
-            echo "packit kernel release: ${N1_KERNEL_VERSION:-unresolved} (latest 6.18.y resolved before packaging)"
+            echo "packit kernel release: ${N1_KERNEL_VERSION:-unresolved} (latest stable 6.18.y resolved before packaging)"
             echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
             echo "The runtime kernel's BPF/TCX/BTF and RTL8811CU module availability still require final-image/runtime verification."
           } > firmware/BUILD-METADATA.txt
@@ -212,20 +221,17 @@ jobs:
           name: N1-Honk-Lite-${{ github.run_number }}
           path: firmware/
           if-no-files-found: warn
- \
-            | sed -E 's/\\.tar\\.gz$//' | sort -V | tail -n1)"
+ | sed 's/[.]tar[.]gz$//' | sort -V | tail -n1)"
           if [ -z "$VERSION" ]; then
             echo "::error::No 6.18.y stable N1 kernel release asset found"
             exit 1
           fi
           ASSET="${VERSION}.tar.gz"
-          URL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$ASSET" \
-            '.assets[] | select(.name == $name) | .browser_download_url')"
+          URL="$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$ASSET" '.assets[] | select(.name == $name) | .browser_download_url')"
           test -n "$URL"
           echo "Resolved N1 stable kernel: $VERSION"
           echo "N1_KERNEL_VERSION=$VERSION" >> "$GITHUB_ENV"
-
-          mkdir -p "/opt/kernel/stable"
+          mkdir -p /opt/kernel/stable
           TMP_ARCHIVE="/tmp/n1-kernel-${VERSION}.tar.gz"
           curl -fL --retry 5 --retry-delay 5 "$URL" -o "$TMP_ARCHIVE"
           tar -xzf "$TMP_ARCHIVE" -C /opt/kernel/stable
@@ -233,20 +239,26 @@ jobs:
           test -s "$KDIR/boot-$VERSION.tar.gz"
           test -s "$KDIR/modules-$VERSION.tar.gz"
           test -s "$KDIR/dtb-amlogic-$VERSION.tar.gz"
-
           REPORT="$GITHUB_WORKSPACE/N1-kernel-bundle-preflight.txt"
           {
             echo "Kernel release: $VERSION"
             echo "Source: $URL"
             echo
             echo "[Kernel module presence]"
-            tar -tzf "$KDIR/modules-$VERSION.tar.gz" | \
-              grep -E '(^|/)(veth|sch_ingress|act_bpf|cls_bpf|nf_tables|nft_queue|nfnetlink_queue|nf_conntrack|brcmfmac|brcmutil|rtw88_8821cu|rtl8821cu)\\.ko([.]|$)' \
-              | sort -u || true
+            tar -tzf "$KDIR/modules-$VERSION.tar.gz" | grep -E '(^|/)(veth|sch_ingress|act_bpf|cls_bpf|nf_tables|nft_queue|nfnetlink_queue|nf_conntrack|brcmfmac|brcmutil|rtw88_8821cu|rtl8821cu)[.]ko([.]|$)' | sort -u || true
             echo
             echo "[Boot archive config/BTF files]"
-            tar -tzf "$KDIR/boot-$VERSION.tar.gz" | \
-              grep -Ei '(^|/)(config[^/]*|vmlinux|.*btf.*)
+            tar -tzf "$KDIR/boot-$VERSION.tar.gz" | grep -Ei '(^|/)(config[^/]*|vmlinux|.*btf.*)        uses: unifreq/openwrt_packit@8884af9fb82e4848599d73ec7ee934a10c0853a0
+        env:
+          WHOAMI: N1-Honk-Lite
+          OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
+          PACKAGE_SOC: s905d
+          KERNEL_REPO_URL: breakingbadboy/OpenWrt
+          # Match the already-working master N1 workflow: latest stable 6.18.y.
+          KERNEL_AUTO_LATEST: true
+          KERNEL_VERSION_NAME: 6.18.y
+          OPENWRT_IP: 192.168.3.1
+          SAVE_OPENWRT_ROOTFS: true
 
       - name: Collect firmware and build metadata
         if: always()
@@ -279,15 +291,9 @@ jobs:
  | head -100 || true
             echo
             echo "[Module archive metadata]"
-            tar -tzf "$KDIR/modules-$VERSION.tar.gz" | \
-              grep -E 'modules\\.(dep|alias|builtin|order)|modules\\.softdep' | head -50 || true
+            tar -tzf "$KDIR/modules-$VERSION.tar.gz" | grep -E 'modules[.](dep|alias|builtin|order|softdep)' | head -50 || true
           } | tee "$REPORT"
-
-          # Preserve packit's normal checksum validation if the release ships one.
-          if [ -f "$KDIR/sha256sums" ]; then
-            (cd "$KDIR" && sha256sum -c sha256sums)
-          fi
-
+          if [ -f "$KDIR/sha256sums" ]; then (cd "$KDIR" && sha256sum -c sha256sums); fi
       - name: Package for Phicomm N1
         uses: unifreq/openwrt_packit@8884af9fb82e4848599d73ec7ee934a10c0853a0
         env:
@@ -295,9 +301,9 @@ jobs:
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
           PACKAGE_SOC: s905d
           KERNEL_REPO_URL: breakingbadboy/OpenWrt
-          # Resolve latest 6.18.y before packaging, then pin this run to that exact asset.
-          KERNEL_AUTO_LATEST: false
-          KERNEL_VERSION_NAME: ${{ env.N1_KERNEL_VERSION }}
+          # Match the already-working master N1 workflow: latest stable 6.18.y.
+          KERNEL_AUTO_LATEST: true
+          KERNEL_VERSION_NAME: 6.18.y
           OPENWRT_IP: 192.168.3.1
           SAVE_OPENWRT_ROOTFS: true
 
