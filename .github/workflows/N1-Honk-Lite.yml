@@ -53,6 +53,7 @@ jobs:
 
       - name: Clone and pin ImmortalWrt
         run: |
+          set -euo pipefail
           git clone https://github.com/immortalwrt/immortalwrt.git openwrt
           git -C openwrt checkout --detach "${OPENWRT_COMMIT}"
           echo "ImmortalWrt: $(git -C openwrt rev-parse HEAD)"
@@ -65,7 +66,6 @@ jobs:
           ./scripts/feeds update -a
           git -C feeds/daeuniverse checkout --detach "${DAEUNIVERSE_COMMIT}"
           echo "daeuniverse: $(git -C feeds/daeuniverse rev-parse HEAD)"
-          # Install only the packages used by this image. Avoid unrelated feed packages.
           ./scripts/feeds install -p luci luci luci-ssl luci-app-firewall luci-proto-ipv6 luci-theme-bootstrap
           ./scripts/feeds install -p packages v2ray-geoip v2ray-geosite
           ./scripts/feeds install -p daeuniverse honk luci-app-honk vmlinux-btf-builtin
@@ -76,11 +76,10 @@ jobs:
           cp N1-Honk-Lite.config openwrt/.config
           cd openwrt
           make defconfig
-          grep -E '^(CONFIG_TARGET_armsr|CONFIG_TARGET_ROOTFS|CONFIG_PACKAGE_(honk|luci-app-honk|kmod-rtw88))' .config || true
           grep -q '^CONFIG_TARGET_armsr_armv8=y' .config || { echo "::error::Expected armsr/armv8 target"; exit 1; }
           grep -q '^CONFIG_PACKAGE_honk=y' .config || { echo "::error::Honk package did not resolve"; exit 1; }
           grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y' .config || { echo "::error::RTL8811CU rtw88 package did not resolve"; exit 1; }
-          # Assert that Honk's declared runtime dependencies were selected by Kconfig.
+          # Assert the direct runtime dependencies declared by daeuniverse/honk.
           for pkg in libstdcpp kmod-veth kmod-sched-core kmod-sched-bpf \
                      kmod-nft-core kmod-nft-queue kmod-nfnetlink-queue \
                      kmod-nf-conntrack vmlinux-btf-builtin v2ray-geoip v2ray-geosite; do
@@ -116,8 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           make -j"$(nproc)" target/linux/compile V=s
-          # Do not match build_dir/toolchain-*/linux-*; that is the host toolchain kernel.
-          # The actual OpenWrt target config lives under target-*/linux-armsr_armv8/.
+          # The target kernel config is under target-*/linux-armsr_armv8, not toolchain-*.
           KCFG="$(find build_dir/target-* -type f -path '*/linux-*/.config' | head -n1)"
           if [ -z "$KCFG" ]; then
             echo "::error::Target OpenWrt kernel .config not found"
@@ -125,7 +123,7 @@ jobs:
             exit 1
           fi
           echo "OpenWrt target build kernel config: $KCFG"
-          # Honk documented mandatory TCX/eBPF options.
+          # Honk's documented mandatory TCX/eBPF options.
           for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
                      CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS; do
             grep -q "^$opt=y" "$KCFG" || {
@@ -134,7 +132,7 @@ jobs:
               exit 1
             }
           done
-          # NFQUEUE is Honk default held-first-packet UDP path.
+          # Honk's default held-first-packet UDP path requires NFQUEUE.
           for opt in CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NFT_CT CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
             grep -Eq "^$opt=(y|m)$" "$KCFG" || {
               echo "::error::Honk NFQUEUE kernel option missing: $opt"
@@ -181,7 +179,7 @@ jobs:
           OPENWRT_ARMSR: immortalwrt-armsr-armv8-generic-rootfs.tar.gz
           PACKAGE_SOC: s905d
           KERNEL_REPO_URL: breakingbadboy/OpenWrt
-          # Match the already-working master N1 workflow: latest stable 6.18.y.
+          # Match the proven master N1 workflow: latest stable 6.18.y.
           KERNEL_AUTO_LATEST: true
           KERNEL_VERSION_NAME: 6.18.y
           OPENWRT_IP: 192.168.3.1
@@ -195,69 +193,60 @@ jobs:
           echo "Packit kernel cache candidates:"
           find /opt/kernel -maxdepth 1 -type f -printf '%f %s bytes\n' 2>/dev/null | sort || true
           MODULES="$(find /opt/kernel -maxdepth 1 -type f -name 'modules-*.tar.gz' -print -quit 2>/dev/null || true)"
-          if [ -z "$MODULES" ]; then
-            echo "::warning::packit modules archive is not exposed under /opt/kernel; runtime module audit deferred"
-            exit 0
-          fi
-          echo "Inspecting $MODULES"
-          LIST="$(mktemp)"
-          tar -tzf "$MODULES" > "$LIST"
-          for pattern in rtw88_8821cu.ko brcmfmac.ko brcmutil.ko nft_queue.ko nfnetlink_queue.ko nft_tproxy.ko nft_socket.ko tun.ko; do
-            if grep -Eq "(^|/)${pattern}(\.gz|\.xz|\.zst)?$" "$LIST"; then
-              echo "FOUND module: $pattern"
-            else
-              echo "::warning::packit kernel bundle missing module: $pattern"
-            fi
-          done
           BOOT="$(find /opt/kernel -maxdepth 1 -type f -name 'boot-*.tar.gz' -print -quit 2>/dev/null || true)"
+          if [ -z "$MODULES" ]; then
+            echo "::warning::packit modules archive not exposed under /opt/kernel; module audit deferred"
+          else
+            LIST="$(mktemp)"
+            tar -tzf "$MODULES" > "$LIST"
+            for pattern in rtw88_8821cu.ko brcmfmac.ko brcmutil.ko nft_queue.ko nfnetlink_queue.ko nft_tproxy.ko nft_socket.ko tun.ko; do
+              if grep -Eq "(^|/)${pattern}(\.gz|\.xz|\.zst)?$" "$LIST"; then
+                echo "FOUND module: $pattern"
+              else
+                echo "::warning::packit kernel bundle missing module: $pattern"
+              fi
+            done
+            rm -f "$LIST"
+          fi
           if [ -n "$BOOT" ]; then
-            echo "Boot archive entries potentially containing kernel config:"
-            tar -tzf "$BOOT" | grep -Ei '(^|/)(config[^/]*|vmlinuz[^/]*|Image[^/]*)        if: always()
+            echo "Boot archive entries:"
+            tar -tzf "$BOOT" | grep -Ei '(^|/)(config[^/]*|vmlinuz[^/]*|Image[^/]*)$' | head -50 || true
+            CONFIG_MEMBER="$(tar -tzf "$BOOT" | grep -Ei '(^|/)config-[^/]+$' | head -n1 || true)"
+            if [ -n "$CONFIG_MEMBER" ]; then
+              TMP_CONFIG="$(mktemp)"
+              tar -xOzf "$BOOT" "$CONFIG_MEMBER" > "$TMP_CONFIG"
+              for opt in CONFIG_BPF CONFIG_BPF_SYSCALL CONFIG_BPF_JIT CONFIG_CGROUP_BPF \
+                         CONFIG_NET_SCHED CONFIG_NET_CLS_ACT CONFIG_NET_XGRESS CONFIG_NET_NS \
+                         CONFIG_DEBUG_INFO_BTF CONFIG_NF_TABLES CONFIG_NF_TABLES_INET \
+                         CONFIG_NFT_CT CONFIG_NFT_QUEUE CONFIG_NETFILTER_NETLINK_QUEUE; do
+                grep -q "^$opt=y" "$TMP_CONFIG" || echo "::warning::packit runtime kernel config missing/not built-in: $opt"
+              done
+              cp "$TMP_CONFIG" firmware-packit-kernel.config
+              rm -f "$TMP_CONFIG"
+            else
+              echo "::warning::No config file found in packit boot archive; runtime kernel config remains unverified"
+            fi
+          else
+            echo "::warning::packit boot archive not exposed under /opt/kernel; runtime kernel config audit deferred"
+          fi
+
+      - name: Collect firmware and build metadata
+        if: always()
         run: |
+          set -euo pipefail
           mkdir -p firmware
           OUT="${PACKAGED_OUTPUTPATH:-/opt/openwrt_packit/output}"
           if [ -d "$OUT" ]; then cp -av "$OUT"/. firmware/; fi
           cp openwrt/.config firmware/N1-Honk-Lite.config 2>/dev/null || true
           cp N1-openwrt-build-kernel.config firmware/ 2>/dev/null || true
+          cp firmware-packit-kernel.config firmware/ 2>/dev/null || true
           {
             echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
             echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
             echo "packit ref: ${PACKIT_REF}"
             echo "packit kernel channel: stable 6.18.y (auto-latest, same policy as master N1)"
-            echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
-            echo "Build-kernel checks follow Honk documented mandatory options; packit runtime kernel/module audit is separate and still requires final-image/device verification."
-          } > firmware/BUILD-METADATA.txt
-          if compgen -G "firmware/*" >/dev/null; then
-            (cd firmware && sha256sum * > SHA256SUMS)
-          fi
-          ls -lh firmware
-
-      - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: N1-Honk-Lite-${{ github.run_number }}
-          path: firmware/
-          if-no-files-found: warn
- | head -50 || true
-          fi
-          rm -f "$LIST"
-
-      - name: Collect firmware and build metadata
-        if: always()
-        run: |
-          mkdir -p firmware
-          OUT="${PACKAGED_OUTPUTPATH:-/opt/openwrt_packit/output}"
-          if [ -d "$OUT" ]; then cp -av "$OUT"/. firmware/; fi
-          cp openwrt/.config firmware/N1-Honk-Lite.config 2>/dev/null || true
-          cp N1-openwrt-build-kernel.config firmware/ 2>/dev/null || true
-          {
-            echo "ImmortalWrt commit: ${OPENWRT_COMMIT}"
-            echo "daeuniverse commit: ${DAEUNIVERSE_COMMIT}"
-            echo "packit commit: ${PACKIT_COMMIT}"
-            echo "packit kernel channel: stable 6.18.y (auto-latest, same policy as master N1)"
-            echo "NOTE: packit replaces /lib/modules and /lib/firmware with its external kernel bundle."
-            echo "The runtime kernel's BPF/TCX/BTF and RTL8811CU module availability still require final-image/runtime verification."
+            echo "NOTE: packit replaces rootfs /lib/modules and /lib/firmware with its external kernel modules/firmware."
+            echo "The packit runtime kernel config and modules are audited when the action exposes its archives; final device validation is still required."
           } > firmware/BUILD-METADATA.txt
           if compgen -G "firmware/*" >/dev/null; then
             (cd firmware && sha256sum * > SHA256SUMS)
